@@ -540,3 +540,94 @@ def test_EXTRACT_17_a_gap_bigger_than_rounding_is_left_for_the_payer() -> None:
 def test_EXTRACT_17_never_guesses_which_item_a_price_belongs_to(rows: list[tuple[float, str]]) -> None:
     bill = parse_receipt(_rows(*rows))
     assert bill.items == [] and bill.status == "failed"
+
+
+@tid("EXTRACT-17")
+@fr("FR-11", "FR-12")
+@pytest.mark.parametrize(
+    ("text", "want"),
+    [
+        (
+            "Costco\nRice Bag (5 lb)\n$4.00\nBread\n$3.00\nEggs\n$5.00\nMilk 1 Gallon    $6.00",
+            [("Rice Bag (5 lb)", 400), ("Bread", 300), ("Eggs", 500), ("Milk 1 Gallon", 600)],
+        ),
+        (
+            "Costco\n3 Rice Bag (5 lb)\n$4.00/pc\nMilk 1 Gallon    $6.00",
+            [("Rice Bag (5 lb)", 1200), ("Milk 1 Gallon", 600)],
+        ),
+    ],
+    ids=["price-below", "unit-price-below"],
+)
+def test_EXTRACT_17_a_receipt_mixing_two_layouts_keeps_every_item(text: str, want: list[tuple[str, int]]) -> None:
+    """One priced line used to be enough to stop there and drop every item with its price underneath."""
+    bill = parse_text(f"{text}\nSubtotal    $18.00\nDelivery Fee    $2.00\nTotal    $20.00")
+    assert [(i.name, i.line_total_cents) for i in bill.items] == want
+    assert bill.mismatch_cents is None and all(i.flagged for i in bill.items)
+
+
+@tid("EXTRACT-17", "EXTRACT-13")
+@fr("FR-11", "FR-13")
+def test_EXTRACT_17_wrapped_names_keep_their_count() -> None:
+    """The count is on the first line of a long name, the unit price under its last line."""
+    bill = parse_text(
+        "Total    $20.00\nCostco\n3 Rice Bag Extra Long Grain\nBasmati Premium (5 lb)\n$4.00/pc\n"
+        "2 Milk, 1 Gallon\n$3.00/pc\nSubtotal    $18.00\nDelivery Fee    $2.00"
+    )
+    assert [(i.name, i.quantity, i.line_total_cents) for i in bill.items] == [
+        ("Rice Bag Extra Long Grain Basmati Premium (5 lb)", Decimal(3), 1200),
+        ("Milk, 1 Gallon", Decimal(2), 600),
+    ]
+    assert bill.mismatch_cents is None
+
+
+@tid("EXTRACT-17", "EXTRACT-06")
+@fr("FR-11", "FR-13")
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # prices printed above their names, then one ordinary line
+        [(0, "Store"), (12, "$4.00"), (24, "Rice"), (36, "$3.00"), (48, "Bread"), (60, "Milk  $6.00")],
+        # the second reading would still miss the total
+        [(0, "Store"), (12, "Rice"), (24, "$4.00"), (48, "Milk  $6.00")],
+    ],
+    ids=["price-above", "still-short"],
+)
+def test_EXTRACT_17_a_partial_reading_stays_a_visible_mismatch(rows: list[tuple[float, str]]) -> None:
+    bill = parse_receipt(_rows(*rows, (100, "Total  $13.00")))
+    assert [i.line_total_cents for i in bill.items] == [600] and bill.mismatch_cents == 700
+
+
+def _photo(total: str, *rows: tuple[float, str]) -> list[Line]:
+    return _rows((0, "Costco"), (20, f"Total  {total}"), *rows)
+
+
+@tid("EXTRACT-17", "EXTRACT-13")
+@fr("FR-11", "FR-12", "FR-13")
+def test_EXTRACT_17_photo_reading_repairs_lost_decimal_points_and_lb() -> None:
+    rows = _photo(
+        "$22.90",
+        (60, "2 Rice Bag (3 Ibs)"),
+        (80, "$4.00/pc"),
+        (120, "1 Milk, 1 Gallon"),
+        (140, "$1112/pc"),
+        (180, "1 Chicken Drumsticks"),
+        (200, "Final 3.00 Ib $126/1b"),
+        (240, "Item Subtotal  $22.90"),
+    )
+    bill = parse_receipt(rows, source="ocr")
+    assert [(i.name, i.quantity, i.line_total_cents) for i in bill.items] == [
+        ("Rice Bag (3 lbs)", Decimal(2), 800),
+        ("Milk, 1 Gallon", Decimal(1), 1112),
+        ("Chicken Drumsticks", Decimal(3), 378),
+    ]
+    assert bill.mismatch_cents is None and all(i.flagged for i in bill.items)
+    # A text PDF prints exactly what it means: nothing is repaired there.
+    assert len(parse_receipt(rows, source="pdf_text").items) < 3
+
+
+@tid("EXTRACT-17")
+@fr("FR-13")
+def test_EXTRACT_17_photo_repair_is_dropped_when_it_moves_away_from_the_total() -> None:
+    rows = _photo("$10.00", (60, "2 Rice Bag"), (80, "$4.00/pc"), (120, "1 Milk"), (140, "$9912/pc"))
+    bill = parse_receipt(rows, source="ocr")
+    assert [i.line_total_cents for i in bill.items] == [800] and bill.mismatch_cents == 200
