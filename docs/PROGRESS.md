@@ -69,6 +69,12 @@ F. Quantity x unit price receipts (FR-11, FR-13, EXTRACT-17), 2026-12-02: delive
    on the owner's own PDF (kept out of the repo). It also refuses (failure state) when prices may belong to
    the name below, because E could pair them wrongly while the total still matched. No migration.
 
+G. Partly read receipts (FR-11, FR-13, EXTRACT-17), 2026-12-02: one ordinary priced line stopped the second
+   reading, so every item with its price underneath was dropped; and a name wrapped over two lines lost its
+   count. The second reading now also runs when the first misses the printed total, and is used only if it
+   finds more items and matches that total. Not tied to a reported receipt: the owner's PDF already read
+   fully. No migration.
+
 Open, in order (overnight queue):
 1. GitHub CI (first runs 2026-10-10) was red on main. Fixed on branch fix/ci-baseline: ruff EXE001 (four
    scripts not executable in git), the test job had no MinIO (receipt tests, VERCEL-09 backup), A11Y-01

@@ -60,7 +60,7 @@ from app.extraction.schema import (
 FULL = 1000  # certainty / confidence scale (thousandths)
 # Stored as receipt_extractions.prompt_version (PRD §9 "store prompt version and model id"); bump on
 # any change that can alter output for the same input.
-PARSER_VERSION = "local-parser-2026.12"
+PARSER_VERSION = "local-parser-2026.13"
 MIN_OCR_CONF_FOR_ITEM = 400  # an OCR line below this never becomes an item (EDGE-15-01: never invent)
 SEAM_CONF = FLAG_BELOW - 1  # kept lines at a multi-photo seam are always flagged
 
@@ -677,19 +677,23 @@ def parse_receipt(
     source: ExtractionSource = "pdf_text",
     warnings: Iterable[str] = (),
 ) -> ExtractedBill:
-    """Read the usual layout; only when that finds no items, read again allowing the totals above the
-    items and each price under its name (EXTRACT-17). A total without items is a failure, never an
-    empty receipt."""
+    """Read the usual layout; when that finds no items, or only some of them (it misses the printed
+    total), read again allowing the totals above the items and each price under its name (EXTRACT-17).
+    Over a partial reading the second one counts only if it finds more items and matches the printed
+    total. A total without items is a failure, never an empty receipt."""
     ordered = sorted(lines, key=lambda ln: (ln.page, ln.top, ln.x0))
     notes = list(warnings)
     bill = _parse(ordered, source, notes, loose=False)
-    if bill.items:
+    if bill.items and (bill.total_cents is None or bill.mismatch_cents is None):
         return bill
     joined = _join_prices(ordered)
     if joined is not None:
         second = _parse(joined.lines, source, notes, loose=True, units=joined.units)
-        if second.items and second.total_cents is not None:
+        better = len(second.items) > len(bill.items) and second.total_cents is not None
+        if better and (not bill.items or second.mismatch_cents is None):
             return second
+    if bill.items:
+        return bill
     if bill.status != "failed":
         bill.status = "failed"
         bill.warnings.append("no_items_found")
@@ -715,6 +719,17 @@ def _stands_alone(line: Line) -> bool:
     return bool(PRICE_ONLY_RE.match(_clean_text(line.text)) or EACH_ONLY_RE.match(k) or WEIGHED_ONLY_RE.match(k))
 
 
+def _count_line(ordered: Sequence[Line], i: int) -> int | None:
+    """Where the "3 Name" line of the price at `i` is: just above, or over the rest of a wrapped name."""
+    for j in range(i - 1, max(i - 4, -1), -1):
+        line = ordered[j]
+        if line.page != ordered[i].page or not _plain_name(line):
+            return None
+        if LEAD_COUNT_RE.match(line.text.strip()):
+            return j
+    return None
+
+
 def _join_prices(ordered: list[Line]) -> Joined | None:
     """Put a price that stands alone on its line after the name above it. "$4.00/pc" and "2.1 lb
     $1.10/lb" become the line total (quantity x unit price). None when it isn't certain that prices
@@ -722,7 +737,8 @@ def _join_prices(ordered: list[Line]) -> Joined | None:
     out: list[Line] = []
     units: dict[int, tuple[Decimal, int]] = {}
     each = [i for i, ln in enumerate(ordered) if EACH_ONLY_RE.match(_key(ln.text))]
-    counted = bool(each) and all(i > 0 and LEAD_COUNT_RE.match(ordered[i - 1].text.strip()) for i in each)
+    starts = {i: _count_line(ordered, i) for i in each}
+    counted = bool(each) and all(j is not None for j in starts.values())
     for i, line in enumerate(ordered):
         key = _key(line.text)
         alone = PRICE_ONLY_RE.match(_clean_text(line.text))
@@ -754,6 +770,12 @@ def _join_prices(ordered: list[Line]) -> Joined | None:
                 return None  # prices sit above their names
         m = QTY_ONLY_RE.match(_key(qty.text)) if qty is not None else None
         text = name.text.strip()
+        start = starts.get(i) if counted and qty is None else None
+        if start is not None and start < i - 1:
+            # "3 Long name" / "rest of it" / "$4.00/pc": the count is on the name's first line
+            at -= i - 1 - start
+            name = replace(out[at], confidence=min(ln.confidence for ln in out[at:]))
+            text = " ".join(_clean_text(ln.text) for ln in ordered[start:i])
         built: tuple[Decimal, int] | None = None
         if alone:
             text = f"{text}{f' QTY {m.group("q")}' if m else ''}  {line.text.strip()}"
