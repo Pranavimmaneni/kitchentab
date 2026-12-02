@@ -61,8 +61,13 @@ D. Full item names on the split grid (FR-20, SPLIT-11), 2026-12-01: the grid cut
 E. Empty receipt after a PDF upload (FR-11, EXTRACT-17), 2026-12-02: the reader stopped at a total printed
    above the items and dropped prices printed under their names, then reported "done" with no items. When
    the usual reading finds no items it now reads again allowing both layouts (every row flagged CHECK?); a
-   total with no items is a failure with Try again / Enter by hand. No migration. The owner's own PDF has
-   not been checked yet, so its layout may still differ.
+   total with no items is a failure with Try again / Enter by hand. No migration. The owner's own PDF had
+   another layout: see F.
+
+F. Quantity x unit price receipts (FR-11, FR-13, EXTRACT-17), 2026-12-02: delivery-app orders print "3  Name"
+   and "$4.00/pc" or "2.1 lb $1.10/lb" with no line totals. The second reading now builds the line total, checked
+   on the owner's own PDF (kept out of the repo). It also refuses (failure state) when prices may belong to
+   the name below, because E could pair them wrongly while the total still matched. No migration.
 
 Open, in order (overnight queue):
 1. GitHub CI (first runs 2026-10-10) was red on main. Fixed on branch fix/ci-baseline: ruff EXE001 (four
@@ -443,6 +448,9 @@ Decisions taken where the PRD was silent or contradictory. Each has an ADR in `d
 55. The first-bill notifications pre-prompt (N1) waits until the payer leaves E · Share: a write moment is decided on the next idle check and Share is marked busy (`data-kt-busy`), so the sheet never lands on the Share button (PUSH-01, E2E-01; PRD §20.2 rule 1 clarified).
 56. A CHECK? (flagged) line is cleared once the payer edits its name, quantity or price: they checked it. Tapping its storage tag leaves the stamp (EXTRACT-05, FR-12).
 57. Kitchen gestures, where the spec is silent (ADR-0033): `expect_from` guards Undo only; a first move leaves it out so two people moving one item at once both succeed and the later wins (SYNC-G1). The order event goes to the whole house (the sequence stays gapless) but carries only the member and section; other members' clients ignore it. Select mode picks at most 20 (one request, one event). Review & send keeps the people cards and adds the food-and-bins card the animation flies across. "Icons fade out 60 ms after landing" is read as a 60 ms fade from landing, so eight items finish at 480 ms.
+58. Unit prices are printed rounded, so a built line can miss the printed subtotal by up to half a cent per unit.
+  A gap that small goes to the built line with the largest quantity (flagged CHECK?); anything bigger stays a
+  mismatch for the payer (FR-13, EXTRACT-17).
 
 ## Waivers
 

@@ -467,3 +467,76 @@ def test_EXTRACT_17_quantity_between_name_and_price() -> None:
 def test_EXTRACT_17_a_total_without_items_is_a_failure_not_an_empty_receipt() -> None:
     bill = parse_text("Walmart\nThanks for shopping\nTotal    $26.27")
     assert bill.items == [] and bill.status == "failed" and "no_items_found" in bill.warnings
+
+
+def _rows(*rows: tuple[float, str]) -> list[Line]:
+    """Lines at chosen heights: which name a price sits nearer to matters in these layouts."""
+    return [Line(text=t, x0=40, x1=40 + len(t) * 6.0, top=y, bottom=y + 10) for y, t in rows]
+
+
+@tid("EXTRACT-17", "EXTRACT-13")
+@fr("FR-11", "FR-12", "FR-13")
+def test_EXTRACT_17_quantity_times_unit_price_order() -> None:
+    """Delivery-app order: total on top, "3  Name" and "$4.00/pc" below it, no line totals."""
+    bill = parse_receipt(
+        _rows(
+            (0, "Nov 7, 2026"),
+            (40, "Tip"),
+            (80, "Thanks for tipping, Sam"),
+            (110, "Here's your receipt for Costco Wholesale (Springfield)."),
+            (150, "Total  $39.09"),
+            (200, "3  Frozen Waffles (24 ct)"),
+            (225, "$4.00/pc"),
+            (257, "2  Kirkland Signature Whole Milk, 1 Gallon"),
+            (282, "$4.90/pc"),
+            (314, "1  7 Grain Bread 2 pk"),
+            (339, "$5.12/pc"),
+            (371, "1  Kirkland Signature Chicken Drumsticks"),
+            (396, "Final 5.26 lb  $1.10/lb"),
+            (450, "Item Subtotal  $32.70"),
+            (480, "Delivery Fee  $1.50"),
+            (510, "Service Fee  $3.39"),
+            (540, "Tip  $2.00"),
+            (570, "Estimated Offer  -$0.50"),
+            (610, "Payments"),
+            (650, "Visa ••••1111  $39.09"),
+        )
+    )
+    assert _items(bill) == [
+        ("Frozen Waffles (24 ct)", Decimal(3), 400, 1200, 0),
+        ("Kirkland Signature Whole Milk, 1 Gallon", Decimal(2), 490, 980, 0),
+        ("7 Grain Bread 2 pk", Decimal(1), 512, 512, 0),
+        # 5.26 lb x $1.10 is $5.79; the printed subtotal leaves $5.78 (the unit price is rounded).
+        ("Kirkland Signature Chicken Drumsticks", Decimal("5.26"), 110, 578, 0),
+    ]
+    assert all(i.flagged for i in bill.items)
+    assert (bill.subtotal_cents, bill.total_cents, bill.mismatch_cents) == (3270, 3909, None)
+    assert bill.store_name == "Costco"
+
+
+@tid("EXTRACT-17")
+@fr("FR-13")
+def test_EXTRACT_17_a_gap_bigger_than_rounding_is_left_for_the_payer() -> None:
+    bill = parse_receipt(
+        _rows((0, "Costco"), (20, "Total  $9.00"), (50, "2  Milk"), (70, "$4.00/pc"), (110, "Item Subtotal  $9.00"))
+    )
+    assert [i.line_total_cents for i in bill.items] == [800] and bill.mismatch_cents == 100
+
+
+@tid("EXTRACT-17", "EXTRACT-06")
+@fr("FR-11")
+@pytest.mark.parametrize(
+    "rows",
+    [
+        # even spacing: the last name has no price under it
+        [(0, "Store"), (12, "$18.99"), (24, "Olive Oil"), (36, "$2.49"), (48, "Bananas"), (60, "Total  $21.48")],
+        # each price sits closer to the name below it
+        [(0, "Store"), (40, "$18.99"), (52, "Olive Oil"), (92, "$2.49"), (104, "Bananas"), (150, "Total  $21.48")],
+        # "Return by" is a note, never a refund of the price under it
+        [(0, "Store"), (12, "Olive Oil"), (24, "Return by Dec 30"), (36, "$18.99"), (48, "Total  $18.99")],
+    ],
+    ids=["price-above-even", "price-above-close", "return-note"],
+)
+def test_EXTRACT_17_never_guesses_which_item_a_price_belongs_to(rows: list[tuple[float, str]]) -> None:
+    bill = parse_receipt(_rows(*rows))
+    assert bill.items == [] and bill.status == "failed"

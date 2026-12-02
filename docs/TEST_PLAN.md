@@ -144,7 +144,7 @@ is filled in.
 | EXTRACT-14 | M | "Upload PDF" entry point on the scan screen and drag-and-drop on desktop | Works in both themes |
 | EXTRACT-15 | M | No API key needed: full suite passes with EXTRACTOR_API_KEY unset; LLM plugin enabled only when set (fake-backed test) | As stated |
 | EXTRACT-16 | M | Every review screen flags each reconciliation mismatch in the generated set | 100% flagged |
-| EXTRACT-17 | M | Receipts with the total or summary above the items, or each price under its name, keep their items (flagged); a total with no items fails visibly, never an empty receipt | Items and totals exact; failure state shown |
+| EXTRACT-17 | M | Receipts with the total or summary above the items, each price under its name, or quantity x unit price without line totals, keep their items (flagged); prices that may belong to another name are refused; a total with no items fails visibly, never an empty receipt | Items and totals exact; failure state shown |
 | SPLIT-01 | M | Tick/untick persists within 500 ms; live totals match `compute_shares` | Exact |
 | SPLIT-02 | M | Split the rest with everyone only touches unassigned items | Others unchanged |
 | SPLIT-03 | M | Column header toggles a member on all items, with Undo | Works and undoes |
