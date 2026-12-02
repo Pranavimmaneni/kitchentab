@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 
@@ -53,7 +53,7 @@ from app.extraction.schema import (
 FULL = 1000  # certainty / confidence scale (thousandths)
 # Stored as receipt_extractions.prompt_version (PRD §9 "store prompt version and model id"); bump on
 # any change that can alter output for the same input.
-PARSER_VERSION = "local-parser-2026.10"
+PARSER_VERSION = "local-parser-2026.12"
 MIN_OCR_CONF_FOR_ITEM = 400  # an OCR line below this never becomes an item (EDGE-15-01: never invent)
 SEAM_CONF = FLAG_BELOW - 1  # kept lines at a multi-photo seam are always flagged
 
@@ -655,13 +655,69 @@ def _discount(st: State, line: Line, amt: Amount, key: str) -> None:
     target.raw.append(line.text)
 
 
+PRICE_ONLY_RE = re.compile(r"^\$?\s?\d{1,4}\.\d{2}$")
+LOOSE_CERT = 750  # below FLAG_BELOW: every row found by the second reading asks the payer to check it
+
+
 def parse_receipt(
     lines: Sequence[Line],
     *,
     source: ExtractionSource = "pdf_text",
     warnings: Iterable[str] = (),
 ) -> ExtractedBill:
+    """Read the usual layout; only when that finds no items, read again allowing the totals above the
+    items and each price under its name (EXTRACT-17). A total without items is a failure, never an
+    empty receipt."""
     ordered = sorted(lines, key=lambda ln: (ln.page, ln.top, ln.x0))
+    notes = list(warnings)
+    bill = _parse(ordered, source, notes, loose=False)
+    if bill.items:
+        return bill
+    second = _parse(_join_prices(ordered), source, notes, loose=True)
+    if second.items and second.total_cents is not None:
+        return second
+    if bill.status != "failed":
+        bill.status = "failed"
+        bill.warnings.append("no_items_found")
+    return bill
+
+
+def _join_prices(ordered: list[Line]) -> list[Line]:
+    """Put a price that stands alone on its line after the name above it. A "Qty 2" line between the
+    two goes with it; any other priced line in between means the price isn't that name's."""
+    out: list[Line] = []
+    for line in ordered:
+        if not PRICE_ONLY_RE.match(_clean_text(line.text)):
+            out.append(line)
+            continue
+        qty: Line | None = None
+        at = len(out) - 1
+        if at >= 0 and QTY_ONLY_RE.match(_key(out[at].text)):
+            qty, at = out[at], at - 1
+        name = out[at] if at >= 0 else None
+        if (
+            name is None
+            or name.page != line.page
+            or line.top - name.top > max(name.height, line.height, 1) * 6
+            or re.search(r"\d[.,]\d{2}\S{0,2}$", name.text.strip())
+            or sum(c.isalpha() for c in name.text) < 2
+        ):
+            out.append(line)
+            continue
+        m = QTY_ONLY_RE.match(_key(qty.text)) if qty is not None else None
+        middle = f" QTY {m.group('q')}" if m else ""
+        out[at:] = [
+            replace(
+                name,
+                text=f"{name.text.strip()}{middle}  {line.text.strip()}",
+                confidence=min(name.confidence, line.confidence),
+                words=(),
+            )
+        ]
+    return out
+
+
+def _parse(ordered: list[Line], source: ExtractionSource, warnings: Iterable[str], *, loose: bool) -> ExtractedBill:
     profile, profile_conf = detect_profile(ordered)
     st = State(profile=profile, warnings=list(warnings), first=ordered[0] if ordered else None)
     st.price_col = price_col = price_column(ordered)
@@ -700,10 +756,15 @@ def parse_receipt(
             continue
         if SUBTOTAL_RE.search(lkey) or _fuzzy_word(lkey, "SUBTOTAL"):
             _resolve_pending_mod(st, None)
+            st.pending = []
+            if loose and not st.drafts:
+                st.subtotal = amt.cents  # a summary above the items: keep reading
+                continue
+            if loose:
+                st.tax, st.fees = None, []  # the summary printed again below: count it once
             if st.subtotal is None:
                 st.subtotal = amt.cents
             st.phase = "summary"
-            st.pending = []
             continue
         if (
             TOTAL_RE.search(lkey) or _fuzzy_word(lkey, "TOTAL") or _fuzzy_word(lkey, "BALANCE")
@@ -711,12 +772,15 @@ def parse_receipt(
             _resolve_pending_mod(st, None)
             st.total = amt.cents
             st.total_conf = conf
-            st.phase = "done"
+            st.pending = []
+            if not loose or st.drafts:
+                st.phase = "done"
             continue
         if TAX_RE.search(lkey) and not NOT_TAX_RE.search(lkey):
             _resolve_pending_mod(st, None)
             st.tax = (st.tax or 0) + amt.cents
-            st.phase = "summary"
+            if not loose or st.drafts:
+                st.phase = "summary"
             st.pending = []
             continue
         if TIP_RE.search(lkey):
@@ -756,6 +820,8 @@ def parse_receipt(
         d = _new_item(st, line, amt, wrap)
         if d is None:
             continue
+        if loose:
+            d.cert = min(d.cert, LOOSE_CERT)
         st.drafts.append(d)
         _resolve_pending_mod(st, d)
         st.last_kind = "item"

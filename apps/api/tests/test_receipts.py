@@ -165,6 +165,30 @@ def pdf_bytes(pages: int, password: str | None = None) -> bytes:
     return buf.getvalue()
 
 
+def text_pdf(rows: list[tuple[str, str]]) -> bytes:
+    """A one-page text PDF: each row's name at the left, its price (if any) at the right."""
+    ops = ["BT /F1 10 Tf"]
+    for n, (left, right) in enumerate(rows):
+        y = 740 - n * 18
+        ops += [f"1 0 0 1 {x} {y} Tm ({t}) Tj" for x, t in ((40, left), (420, right)) if t]
+    stream = "\n".join([*ops, "ET"]).encode()
+    objs = [
+        b"<</Type/Catalog/Pages 2 0 R>>",
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>",
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]/Contents 4 0 R/Resources<</Font<</F1 5 0 R>>>>>>",
+        b"<</Length %d>>stream\n%s\nendstream" % (len(stream), stream),
+        b"<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>",
+    ]
+    out = b"%PDF-1.4\n"
+    offsets = []
+    for n, obj in enumerate(objs, start=1):
+        offsets.append(len(out))
+        out += b"%d 0 obj%s endobj\n" % (n, obj)
+    xref = len(out)
+    out += b"xref\n0 6\n0000000000 65535 f \n" + b"".join(b"%010d 00000 n \n" % o for o in offsets)
+    return out + b"trailer<</Size 6/Root 1 0 R>>\nstartxref\n%d\n%%%%EOF" % xref
+
+
 async def extractions(sessions: async_sessionmaker[AsyncSession], bill_id: str) -> list[ReceiptExtraction]:
     async with sessions() as db:
         return list(
@@ -797,3 +821,52 @@ async def test_DATA_03_receipt_files_deleted_two_years_after_settle(
     async with sessions() as db:
         rows = (await db.scalars(select(Receipt).order_by(Receipt.created_at))).all()
     assert all(r.deleted_at is not None for r in rows), "rows stay for history, files are gone"
+
+
+PRICED = [("Kirkland Signature Olive Oil", "$18.99"), ("Organic Bananas", "$2.49"), ("Whole Milk 1 gal", "$4.29")]
+SUMMARY = [("Subtotal", "$25.77"), ("Tax", "$0.50"), ("Total", "$26.27")]
+
+
+@tid("EXTRACT-17")
+@fr("FR-11", "FR-12", "FR-13")
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [("Order summary", ""), *SUMMARY, *PRICED],
+        [("Order summary", ""), *[r for n, p in PRICED for r in ((n, ""), (p, ""))], *SUMMARY],
+        [("Order summary", ""), *[r for n, p in PRICED for r in ((n, ""), ("", p))], *SUMMARY],
+    ],
+    ids=["summary-on-top", "price-below-left", "price-below-right"],
+)
+async def test_EXTRACT_17_order_page_pdfs_list_their_items(api: ApiFactory, rows: list[tuple[str, str]]) -> None:
+    w = await world(api)
+    bill_id = await new_draft(w)
+    data = text_pdf(rows)
+    resp = await attach(
+        w.admin, bill_id, await upload(w.admin, bill_id, data, "application/pdf"), data, "application/pdf"
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["extraction"] == "done"
+    view = (await w.admin.get(f"/api/v1/bills/{bill_id}")).json()
+    assert [(i["name"], i["line_total_cents"], i["flagged"]) for i in view["items"]] == [
+        ("Kirkland Signature Olive Oil", 1899, True),
+        ("Organic Bananas", 249, True),
+        ("Whole Milk 1 gal", 429, True),
+    ]
+    assert view["bill"]["total_cents"] == 2627 and view["reconciliation"]["ok"]
+
+
+@tid("EXTRACT-17", "EXTRACT-06")
+@fr("FR-11")
+async def test_EXTRACT_17_a_pdf_with_a_total_but_no_items_fails_visibly(api: ApiFactory) -> None:
+    w = await world(api)
+    bill_id = await new_draft(w)
+    data = text_pdf([("Thanks for shopping with us today", ""), ("Total", "$26.27")])
+    resp = await attach(
+        w.admin, bill_id, await upload(w.admin, bill_id, data, "application/pdf"), data, "application/pdf"
+    )
+    assert resp.status_code == 201, resp.text
+    assert resp.json()["extraction"] == "failed"  # "Couldn't read that one", not an empty receipt
+    view = (await w.admin.get(f"/api/v1/bills/{bill_id}")).json()
+    assert view["items"] == [] and view["bill"]["extraction_status"] == "failed"
+    assert len((await w.admin.get(f"/api/v1/bills/{bill_id}/receipts")).json()) == 1  # the file is kept
