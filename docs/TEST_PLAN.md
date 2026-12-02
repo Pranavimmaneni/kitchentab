@@ -154,6 +154,7 @@ is filled in.
 | SPLIT-08 | M | Share-changed badge and delta shown until viewed | Appears then clears |
 | SPLIT-09 | S | Exclude a member from one bill | Column hidden |
 | SPLIT-10 | M | 6+ members: columns scroll, item column sticky | Layout holds at 390 px |
+| SPLIT-11 | M | Long receipt item names show in full on the split grid (wrapped, never cut to the brand) | No clipping or ellipsis at 390 px; 44 px boxes |
 
 ### 3.5 Payments and balances (PAY, BAL)
 

@@ -469,12 +469,14 @@
     font-weight: 700;
     color: var(--muted);
   }
+  /* The whole item name, wrapped over as many lines as it needs: receipt names lead with the
+     brand, so cutting them to one line hid the part that says what the item is. */
   .kt-split__name {
     font-size: 15px;
     font-weight: 600;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    line-height: 1.25;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
   .kt-split__detail {
     font-family: var(--font-mono);
