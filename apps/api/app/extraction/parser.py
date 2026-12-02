@@ -24,12 +24,19 @@ server never trusts printed arithmetic: `ExtractedBill.recompute()` reports any 
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import date
 from decimal import Decimal
 
-from app.extraction.amounts import mul_cents, normalize_quantity, parse_quantity, repair_amount
+from app.extraction.amounts import (
+    cents_to_str,
+    mul_cents,
+    normalize_quantity,
+    parse_cents,
+    parse_quantity,
+    repair_amount,
+)
 from app.extraction.classify import classify
 from app.extraction.lines import Coord, Line, char_width, price_column
 from app.extraction.profiles import (
@@ -656,6 +663,11 @@ def _discount(st: State, line: Line, amt: Amount, key: str) -> None:
 
 
 PRICE_ONLY_RE = re.compile(r"^\$?\s?\d{1,4}\.\d{2}$")
+EACH_ONLY_RE = re.compile(r"^\$?\s?(?P<u>\d{1,4}\.\d{2})\s*(?:/\s*(?:PC|PCS|EA|CT|UNIT)|EACH|EA)$")
+WEIGHED_ONLY_RE = re.compile(
+    r"^(?:FINAL\s+)?(?P<q>\d{1,3}(?:\.\d{1,3})?)\s*(?P<unit>LBS?|KG)\s+\$?\s?(?P<u>\d{1,4}\.\d{2})\s*/\s*(?:LB|KG)$"
+)
+LEAD_COUNT_RE = re.compile(r"^(\d{1,2})\s+(?=\S)")
 LOOSE_CERT = 750  # below FLAG_BELOW: every row found by the second reading asks the payer to check it
 
 
@@ -673,21 +685,49 @@ def parse_receipt(
     bill = _parse(ordered, source, notes, loose=False)
     if bill.items:
         return bill
-    second = _parse(_join_prices(ordered), source, notes, loose=True)
-    if second.items and second.total_cents is not None:
-        return second
+    joined = _join_prices(ordered)
+    if joined is not None:
+        second = _parse(joined.lines, source, notes, loose=True, units=joined.units)
+        if second.items and second.total_cents is not None:
+            return second
     if bill.status != "failed":
         bill.status = "failed"
         bill.warnings.append("no_items_found")
     return bill
 
 
-def _join_prices(ordered: list[Line]) -> list[Line]:
-    """Put a price that stands alone on its line after the name above it. A "Qty 2" line between the
-    two goes with it; any other priced line in between means the price isn't that name's."""
+@dataclass
+class Joined:
+    lines: list[Line]
+    units: dict[int, tuple[Decimal, int]]  # id(line) -> quantity and unit price it was built from
+
+
+def _plain_name(line: Line) -> bool:
+    """A line that could be an item name still waiting for its price."""
+    k = _key(line.text)
+    if sum(c.isalpha() for c in k) < 2 or _headerish(line) or re.search(r"\d[.,]\d{2}(?!\d)", line.text):
+        return False
+    return not any(rx.search(k) for rx in (SUBTOTAL_RE, TOTAL_RE, TAX_RE, TIP_RE, FEE_RE, QTY_ONLY_RE))
+
+
+def _stands_alone(line: Line) -> bool:
+    k = _key(line.text)
+    return bool(PRICE_ONLY_RE.match(_clean_text(line.text)) or EACH_ONLY_RE.match(k) or WEIGHED_ONLY_RE.match(k))
+
+
+def _join_prices(ordered: list[Line]) -> Joined | None:
+    """Put a price that stands alone on its line after the name above it. "$4.00/pc" and "2.1 lb
+    $1.10/lb" become the line total (quantity x unit price). None when it isn't certain that prices
+    belong to the name above: a wrong price can still add up to the printed total, so never guess."""
     out: list[Line] = []
-    for line in ordered:
-        if not PRICE_ONLY_RE.match(_clean_text(line.text)):
+    units: dict[int, tuple[Decimal, int]] = {}
+    each = [i for i, ln in enumerate(ordered) if EACH_ONLY_RE.match(_key(ln.text))]
+    counted = bool(each) and all(i > 0 and LEAD_COUNT_RE.match(ordered[i - 1].text.strip()) for i in each)
+    for i, line in enumerate(ordered):
+        key = _key(line.text)
+        alone = PRICE_ONLY_RE.match(_clean_text(line.text))
+        per_each, weighed = EACH_ONLY_RE.match(key), WEIGHED_ONLY_RE.match(key)
+        if not (alone or per_each or weighed):
             out.append(line)
             continue
         qty: Line | None = None
@@ -704,23 +744,65 @@ def _join_prices(ordered: list[Line]) -> list[Line]:
         ):
             out.append(line)
             continue
+        if REFUND_RE.search(_key(name.text)):
+            return None  # "Return by Dec 30" above a price is a note, not a name
+        after = ordered[i + 1] if i + 1 < len(ordered) else None
+        if after is not None and after.page == line.page and _plain_name(after):
+            above, below = line.top - ordered[i - 1].top, after.top - line.top
+            last = not any(_stands_alone(ln) for ln in ordered[i + 1 :])
+            if below < above or (last and below <= above):
+                return None  # prices sit above their names
         m = QTY_ONLY_RE.match(_key(qty.text)) if qty is not None else None
-        middle = f" QTY {m.group('q')}" if m else ""
-        out[at:] = [
-            replace(
-                name,
-                text=f"{name.text.strip()}{middle}  {line.text.strip()}",
-                confidence=min(name.confidence, line.confidence),
-                words=(),
-            )
-        ]
-    return out
+        text = name.text.strip()
+        built: tuple[Decimal, int] | None = None
+        if alone:
+            text = f"{text}{f' QTY {m.group("q")}' if m else ''}  {line.text.strip()}"
+        else:
+            found = per_each or weighed
+            assert found is not None
+            unit = parse_cents(found.group("u"))
+            assert unit is not None
+            lead = LEAD_COUNT_RE.match(text) if counted else None
+            if lead:
+                text = text[lead.end() :].strip()
+            count = weighed.group("q") if weighed else m.group("q") if m else lead.group(1) if lead else "1"
+            q = parse_quantity(count)
+            if q is None:
+                return None
+            built = (q, unit)
+            text = f"{text}  ${cents_to_str(mul_cents(q, unit))}"
+        merged = replace(name, text=text, confidence=min(name.confidence, line.confidence), words=())
+        out[at:] = [merged]
+        if built is not None:
+            units[id(merged)] = built
+    return Joined(out, units)
 
 
-def _parse(ordered: list[Line], source: ExtractionSource, warnings: Iterable[str], *, loose: bool) -> ExtractedBill:
+def _fit_rounding(st: State, derived: Sequence[Draft]) -> None:
+    """Unit prices are printed rounded, so quantity x unit price can miss the line by up to half a
+    cent per unit. A gap to the printed subtotal that small goes to the line that can hide it best;
+    anything bigger is left as a mismatch for the payer (FR-13)."""
+    if st.subtotal is None or not derived:
+        return
+    gap = st.subtotal - sum(d.total - d.discount for d in st.drafts)
+    line = max(derived, key=lambda d: d.quantity or Decimal(1))
+    if gap and abs(gap) * 2 <= (line.quantity or Decimal(1)):
+        line.total += gap
+        st.warnings.append(f"unit_price_rounding: {gap}")
+
+
+def _parse(
+    ordered: list[Line],
+    source: ExtractionSource,
+    warnings: Iterable[str],
+    *,
+    loose: bool,
+    units: Mapping[int, tuple[Decimal, int]] | None = None,
+) -> ExtractedBill:
     profile, profile_conf = detect_profile(ordered)
     st = State(profile=profile, warnings=list(warnings), first=ordered[0] if ordered else None)
     st.price_col = price_col = price_column(ordered)
+    derived: list[Draft] = []  # lines whose total is quantity x unit price (second reading only)
 
     for line in ordered:
         if st.phase == "done":
@@ -822,11 +904,15 @@ def _parse(ordered: list[Line], source: ExtractionSource, warnings: Iterable[str
             continue
         if loose:
             d.cert = min(d.cert, LOOSE_CERT)
+            if units and id(line) in units:
+                d.quantity, d.unit = units[id(line)]
+                derived.append(d)
         st.drafts.append(d)
         _resolve_pending_mod(st, d)
         st.last_kind = "item"
 
     _resolve_pending_mod(st, None)
+    _fit_rounding(st, derived)
     return _finish(st, ordered, source, profile, profile_conf)
 
 
