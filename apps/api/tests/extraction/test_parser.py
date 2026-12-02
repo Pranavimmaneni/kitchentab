@@ -416,3 +416,54 @@ def test_EDGE_15_01_cut_off_receipt_is_low_confidence() -> None:
     bill = parse_text("WALMART\nGV WHOLE MILK 1 GAL 007874235186 F 3.48 N\nGV LG EGGS 18CT 007874235111 F 4.12 N")
     assert len(bill.items) == 2 and bill.total_cents is None
     assert bill.status == "low_confidence" and bill.has_mismatch and "no_total_found" in bill.warnings
+
+
+# --- layouts that used to come back as an empty receipt --------------------------------------------
+
+_SUMMARY = "Subtotal    $25.77\nTax    $0.50\nTotal    $26.27"
+_SPLIT_SUMMARY = "Subtotal\n$25.77\nTax\n$0.50\nTotal\n$26.27"
+_NAMES = [("Kirkland Signature Olive Oil", "18.99"), ("Organic Bananas", "2.49"), ("Whole Milk 1 gal", "4.29")]
+_INLINE = "\n".join(f"{n}    ${p}" for n, p in _NAMES)
+_BELOW = "\n".join(f"{n}\n${p}" for n, p in _NAMES)
+_QTY = "\n".join(f"{n}\nQty 1\n${p}" for n, p in _NAMES)
+
+
+@tid("EXTRACT-17")
+@fr("FR-11", "FR-12")
+@pytest.mark.parametrize(
+    "text",
+    [
+        f"Walmart\nOrder total    $26.27\n{_INLINE}\nTax    $0.50",
+        f"Instacart\n{_SUMMARY}\n{_INLINE}",
+        f"Instacart\n{_SUMMARY}\n{_INLINE}\n{_SUMMARY}",
+        f"Amazon Fresh\n{_BELOW}\n{_SUMMARY}",
+        f"Walmart\n{_QTY}\n{_SUMMARY}",
+        f"Walmart\n{_SUMMARY}\n{_BELOW}",
+        f"Walmart\n{_BELOW}\n{_SPLIT_SUMMARY}",
+    ],
+    ids=["total-on-top", "summary-on-top", "summary-twice", "price-below", "qty-between", "top-and-below", "all-below"],
+)
+def test_EXTRACT_17_total_first_and_price_below_layouts_keep_their_items(text: str) -> None:
+    bill = parse_text(text)
+    assert [(i.name, i.line_total_cents) for i in bill.items] == [
+        ("Kirkland Signature Olive Oil", 1899),
+        ("Organic Bananas", 249),
+        ("Whole Milk 1 gal", 429),
+    ]
+    assert (bill.tax_cents, bill.total_cents, bill.mismatch_cents) == (50, 2627, None)
+    # These layouts are guessed, so every row asks the payer to check it.
+    assert all(i.flagged for i in bill.items) and bill.status == "low_confidence"
+
+
+@tid("EXTRACT-17")
+@fr("FR-11")
+def test_EXTRACT_17_quantity_between_name_and_price() -> None:
+    bill = parse_text("Walmart\nGreek yogurt\nQty 3\n$6.00\nTotal    $6.00")
+    assert [(i.name, i.quantity, i.line_total_cents) for i in bill.items] == [("Greek yogurt", Decimal(3), 600)]
+
+
+@tid("EXTRACT-17", "EXTRACT-06")
+@fr("FR-11")
+def test_EXTRACT_17_a_total_without_items_is_a_failure_not_an_empty_receipt() -> None:
+    bill = parse_text("Walmart\nThanks for shopping\nTotal    $26.27")
+    assert bill.items == [] and bill.status == "failed" and "no_items_found" in bill.warnings

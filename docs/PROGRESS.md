@@ -58,6 +58,12 @@ D. Full item names on the split grid (FR-20, SPLIT-11), 2026-12-01: the grid cut
    line with "…", so long receipt names showed only the brand. Names now wrap over as many lines as they
    need (CSS only, no migration); `split-names.spec.ts` checks a 53-character Costco name at 390 px.
 
+E. Empty receipt after a PDF upload (FR-11, EXTRACT-17), 2026-12-02: the reader stopped at a total printed
+   above the items and dropped prices printed under their names, then reported "done" with no items. When
+   the usual reading finds no items it now reads again allowing both layouts (every row flagged CHECK?); a
+   total with no items is a failure with Try again / Enter by hand. No migration. The owner's own PDF has
+   not been checked yet, so its layout may still differ.
+
 Open, in order (overnight queue):
 1. GitHub CI (first runs 2026-10-10) was red on main. Fixed on branch fix/ci-baseline: ruff EXE001 (four
    scripts not executable in git), the test job had no MinIO (receipt tests, VERCEL-09 backup), A11Y-01
@@ -192,7 +198,7 @@ IDs: FR-10, FR-13..FR-17, FR-20..FR-27, FR-30, FR-31, FR-60 (tag), BILL-01..07, 
 - [ ] Gate
 
 ## Milestone 5: Receipt extraction (C1: local, no API key)
-IDs: FR-10..FR-12, FR-18, FR-60, EXTRACT-01..16, VERCEL-03
+IDs: FR-10..FR-12, FR-18, FR-60, EXTRACT-01..17, VERCEL-03
 
 - [ ] Blob/MinIO client uploads (20 MB, 10 pages), PDF first-class input, drag-and-drop
 - [x] Web (ADR-0026): capture sheet (camera, photo library, "Upload PDF", desktop drag-and-drop, by
