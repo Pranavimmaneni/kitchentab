@@ -60,7 +60,7 @@ from app.extraction.schema import (
 FULL = 1000  # certainty / confidence scale (thousandths)
 # Stored as receipt_extractions.prompt_version (PRD §9 "store prompt version and model id"); bump on
 # any change that can alter output for the same input.
-PARSER_VERSION = "local-parser-2026.13"
+PARSER_VERSION = "local-parser-2026.14"
 MIN_OCR_CONF_FOR_ITEM = 400  # an OCR line below this never becomes an item (EDGE-15-01: never invent)
 SEAM_CONF = FLAG_BELOW - 1  # kept lines at a multi-photo seam are always flagged
 
@@ -683,6 +683,37 @@ def parse_receipt(
     total. A total without items is a failure, never an empty receipt."""
     ordered = sorted(lines, key=lambda ln: (ln.page, ln.top, ln.x0))
     notes = list(warnings)
+    bill = _read(ordered, source, notes)
+    if source != "ocr" or bill.total_cents is None or (bill.items and bill.mismatch_cents is None):
+        return bill
+    repaired = [_repair_ocr(ln) for ln in ordered]
+    if repaired == ordered:
+        return bill
+    fixed = _read(repaired, source, notes)
+    if not fixed.items or fixed.total_cents != bill.total_cents:
+        return bill
+    if fixed.mismatch_cents is None:
+        return fixed
+    closer = bill.mismatch_cents is not None and abs(fixed.mismatch_cents) < abs(bill.mismatch_cents)
+    return fixed if closer and len(fixed.items) > len(bill.items) else bill
+
+
+OCR_LB_RE = re.compile(r"(?<=[\d/])(\s?)[1I|l]b(s?)\b")
+OCR_LOST_DOT_RE = re.compile(r"\$\s?(\d{1,3})(\d{2})(?=\s?/\s?(?:pc|pcs|ea|ct|lb|kg)\b|\s*$)", re.IGNORECASE)
+
+
+def _repair_ocr(line: Line) -> Line:
+    """Photo reading loses decimal points ("$1112/pc") and misreads "lb" ("Ib", "1b"). Never touches a
+    total, and a repaired line always asks the payer to check it."""
+    text = OCR_LB_RE.sub(r"\1lb\2", line.text)
+    if not TOTAL_RE.search(_key(text)) and not SUBTOTAL_RE.search(_key(text)):
+        text = OCR_LOST_DOT_RE.sub(r"$\1.\2", text)
+    if text == line.text:
+        return line
+    return replace(line, text=text, confidence=min(line.confidence, LOOSE_CERT), words=())
+
+
+def _read(ordered: list[Line], source: ExtractionSource, notes: list[str]) -> ExtractedBill:
     bill = _parse(ordered, source, notes, loose=False)
     if bill.items and (bill.total_cents is None or bill.mismatch_cents is None):
         return bill

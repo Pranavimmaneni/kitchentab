@@ -595,3 +595,39 @@ def test_EXTRACT_17_wrapped_names_keep_their_count() -> None:
 def test_EXTRACT_17_a_partial_reading_stays_a_visible_mismatch(rows: list[tuple[float, str]]) -> None:
     bill = parse_receipt(_rows(*rows, (100, "Total  $13.00")))
     assert [i.line_total_cents for i in bill.items] == [600] and bill.mismatch_cents == 700
+
+
+def _photo(total: str, *rows: tuple[float, str]) -> list[Line]:
+    return _rows((0, "Costco"), (20, f"Total  {total}"), *rows)
+
+
+@tid("EXTRACT-17", "EXTRACT-13")
+@fr("FR-11", "FR-12", "FR-13")
+def test_EXTRACT_17_photo_reading_repairs_lost_decimal_points_and_lb() -> None:
+    rows = _photo(
+        "$22.90",
+        (60, "2 Rice Bag (3 Ibs)"),
+        (80, "$4.00/pc"),
+        (120, "1 Milk, 1 Gallon"),
+        (140, "$1112/pc"),
+        (180, "1 Chicken Drumsticks"),
+        (200, "Final 3.00 Ib $126/1b"),
+        (240, "Item Subtotal  $22.90"),
+    )
+    bill = parse_receipt(rows, source="ocr")
+    assert [(i.name, i.quantity, i.line_total_cents) for i in bill.items] == [
+        ("Rice Bag (3 lbs)", Decimal(2), 800),
+        ("Milk, 1 Gallon", Decimal(1), 1112),
+        ("Chicken Drumsticks", Decimal(3), 378),
+    ]
+    assert bill.mismatch_cents is None and all(i.flagged for i in bill.items)
+    # A text PDF prints exactly what it means: nothing is repaired there.
+    assert len(parse_receipt(rows, source="pdf_text").items) < 3
+
+
+@tid("EXTRACT-17")
+@fr("FR-13")
+def test_EXTRACT_17_photo_repair_is_dropped_when_it_moves_away_from_the_total() -> None:
+    rows = _photo("$10.00", (60, "2 Rice Bag"), (80, "$4.00/pc"), (120, "1 Milk"), (140, "$9912/pc"))
+    bill = parse_receipt(rows, source="ocr")
+    assert [i.line_total_cents for i in bill.items] == [800] and bill.mismatch_cents == 200
