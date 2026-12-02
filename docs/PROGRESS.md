@@ -54,6 +54,10 @@ C. Kitchen gestures (docs/features/kitchen-gestures/SPEC.md, FR-G01..G11): in pr
    `feat/kitchen-gestures` (not deployed). Needs migration 0008 (`member_item_order`, item move stamps):
    the owner runs `make migrate-prod` from that branch before it merges. Its PR adds Milestone 11.
 
+D. Full item names on the split grid (FR-20, SPLIT-11), 2026-12-01: the grid cut each item name to one
+   line with "…", so long receipt names showed only the brand. Names now wrap over as many lines as they
+   need (CSS only, no migration); `split-names.spec.ts` checks a 53-character Costco name at 390 px.
+
 Open, in order (overnight queue):
 1. GitHub CI (first runs 2026-10-10) was red on main. Fixed on branch fix/ci-baseline: ruff EXE001 (four
    scripts not executable in git), the test job had no MinIO (receipt tests, VERCEL-09 backup), A11Y-01
@@ -180,7 +184,7 @@ IDs: FR-01..FR-09, AUTH-01..16, HOUSE-01..10, LINK-01..06 · Screens A–D
 - [ ] Gate
 
 ## Milestone 4: Bills without OCR
-IDs: FR-10, FR-13..FR-17, FR-20..FR-27, FR-30, FR-31, FR-60 (tag), BILL-01..07, SPLIT-01..07, SPLIT-09, SPLIT-10, LINK-05 · Screens 2–4, E
+IDs: FR-10, FR-13..FR-17, FR-20..FR-27, FR-30, FR-31, FR-60 (tag), BILL-01..07, SPLIT-01..07, SPLIT-09, SPLIT-10, SPLIT-11, LINK-05 · Screens 2–4, E
 
 - [x] API: manual entry, item CRUD/merge/split/reorder, storage tags, allocations, fill-rest, exclusions, guests, send, bill link + claim (18 tests)
 - [x] Reconciliation override with adjustment line (ADR-0002)
